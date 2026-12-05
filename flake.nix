@@ -34,6 +34,11 @@
         # - see lib/render.nix. Pass your own lib with `lib = ...` to use
         # your nixpkgs' instead of this flake's.
         render = args: render ({ inherit lib; } // args);
+        # { pkgs, rendered, dnsconfig, config ? "dnsconfig.js",
+        #   generatedFile ? "generated.js" } -> a check derivation that
+        # holds the hand-written records of dnsconfig.js against
+        # rendered.assumptions - see lib/dnsconfig-check.nix.
+        mkDnsconfigCheck = import ./lib/dnsconfig-check.nix;
       };
 
       packages = forSystems (pkgs: {
@@ -56,6 +61,13 @@
             "example.org"
             "example.net"
           ];
+        };
+        # Hand-written records against the assumptions: a clean
+        # dnsconfig.js passes, one that shadows a wildcard fails.
+        dnsconfig-check = import ./tests/dnsconfig-check.nix {
+          inherit pkgs;
+          inherit (evalTests) wild;
+          mkDnsconfigCheck = import ./lib/dnsconfig-check.nix;
         };
         dnscontrol-sops = pkgs.callPackage ./pkgs/dnscontrol-sops.nix { };
         formatting = pkgs.runCommand "formatting" { nativeBuildInputs = [ pkgs.nixfmt ]; } ''

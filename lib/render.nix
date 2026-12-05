@@ -13,11 +13,14 @@
 #                   (all optional), e.g. a service on a device outside the
 #                   flake
 #
-# Result: { records, caa, js }
-#   records  every record, normalized and sorted - CAA pins included
-#   caa      per node (the name the CA reads CAA at): the clients pinned
-#   js       the file to commit next to dnsconfig.js and load with
-#            require("./<file>.js") after the D() calls
+# Result: { records, caa, assumptions, js }
+#   records      every record, normalized and sorted - CAA pins included
+#   caa          per node (the name the CA reads CAA at): the clients pinned
+#   assumptions  what the placement takes for granted about the records it
+#                cannot see (those written by hand in dnsconfig.js); see
+#                lib/dnsconfig-check.nix
+#   js           the file to commit next to dnsconfig.js and load with
+#                require("./<file>.js") after the D() calls
 #
 # Errors (thrown, so a flake check fails before anything is pushed):
 #   - a record or CAA name outside `zones`
@@ -26,6 +29,9 @@
 #   - one RRset with different TTLs
 #   - a CAA name whose CNAME leads out of `zones` (the pin could not be
 #     placed where the CA reads it), or a CNAME loop
+#   - a dns-01 CAA name answered by a wildcard (during validation
+#     _acme-challenge.<name> makes it an empty non-terminal), or a wildcard
+#     with names below it but no records of its own
 #   - a CAA record declared by hand at a name that gets generated pins
 #
 # CAA placement follows RFC 8659: the CA asks for CAA at the name and its
@@ -33,6 +39,11 @@
 # a CNAME is the one at the CNAME's final target. All clients of all names
 # that end at one target are merged into one RRset there: one `issue` per
 # account and method, and `issuewild ";"` (no wildcard certificates).
+#
+# A name without records of its own is answered from `*.<closest encloser>`
+# (RFC 4592) if that wildcard is generated: the chain goes on at the
+# wildcard's CNAME target, or the pin goes to the wildcard itself when it
+# holds other data. Existence is judged from the generated records only.
 {
   lib,
   zones,
@@ -219,21 +230,129 @@ let
     )
   );
 
-  # The name whose CAA RRset applies to `fqdn`: the end of its CNAME chain.
-  nodeOf =
-    origin: fqdn: hops:
-    if hops > 16 then
-      throw "nixos-dnscontrol: CNAME loop behind ${origin}"
-    else if cnames ? ${fqdn} then
-      let
-        t = cnames.${fqdn};
-      in
-      if zoneOf t == null then
-        throw "nixos-dnscontrol: CAA for ${origin} would be read at ${t}, outside the zones - pin it there yourself or leave it out"
-      else
-        nodeOf origin t (hops + 1)
+  # Names that exist in the zones as far as lib.render can see (RFC 4592):
+  # every name with a generated record, every name above one up to its zone
+  # apex (an empty non-terminal exists too) and the zone apexes.
+  parentOf =
+    fqdn:
+    let
+      m = builtins.match "[^.]*[.](.*)" fqdn;
+    in
+    if m == null then null else builtins.head m;
+
+  # fqdn, its parent, ... down to `to` (included).
+  upTo = to: fqdn: if fqdn == to then [ to ] else [ fqdn ] ++ upTo to (parentOf fqdn);
+
+  withRecords = lib.genAttrs (unique (map (r: r.fqdn) plainRecords)) (_: true);
+  existing = lib.genAttrs (unique (zones ++ concatMap (r: upTo r.zone r.fqdn) plainRecords)) (
+    _: true
+  );
+
+  # The closest encloser of a name that does not exist: its nearest
+  # ancestor that does (at the latest the zone apex).
+  closestEncloser =
+    zone: fqdn:
+    let
+      p = parentOf fqdn;
+    in
+    if p == zone || existing ? ${p} then p else closestEncloser zone p;
+
+  # The wildcard a query for `fqdn` is answered from, if any: only
+  # `*.<closest encloser>`, never one further up.
+  wildcardFor =
+    origin: fqdn:
+    let
+      zone = requireZone "CAA name ${origin}" fqdn;
+      ce = closestEncloser zone fqdn;
+      source = "*.${ce}";
+    in
+    if existing ? ${fqdn} then
+      null
+    else if withRecords ? ${source} then
+      {
+        inherit ce source;
+        # The name just below the closest encloser on the way to fqdn: it
+        # and everything below it must stay empty for the wildcard to apply.
+        child = lib.last (lib.init ([ fqdn ] ++ upTo ce (parentOf fqdn)));
+      }
+    else if existing ? ${source} then
+      throw "nixos-dnscontrol: CAA for ${origin}: the wildcard ${source} has names below it but no records of its own - give ${fqdn} a record of its own"
     else
-      fqdn;
+      null;
+
+  # Where the CA reads the CAA RRset for `origin` (RFC 8659: the end of its
+  # CNAME chain, wildcards synthesized as in RFC 4592), and what had to hold
+  # for the records lib.render cannot see - those written by hand in
+  # dnsconfig.js - for that to be true.
+  resolve =
+    c: origin:
+    let
+      by = "${c.source}/${c.client}";
+      rule = scope: types: name: reason: {
+        inherit
+          name
+          scope
+          types
+          reason
+          ;
+        for = "${origin} (${by})";
+      };
+      outside =
+        t:
+        throw "nixos-dnscontrol: CAA for ${origin} would be read at ${t}, outside the zones - pin it there yourself or leave it out";
+      # The pin itself; and for a name without records of its own, every
+      # wildcard by hand that could cover it (and would be shadowed by it).
+      atNode =
+        node:
+        [ (rule "name" [ "CAA" "CNAME" ] node "the CAA pin is placed here") ]
+        ++ lib.optionals (!(existing ? ${node})) (
+          map (a: rule "name" null "*.${a}" "a wildcard here would cover ${node}, which has no record") (
+            upTo (closestEncloser (zoneOf node) node) (parentOf node)
+          )
+        );
+      go =
+        fqdn: hops: rules:
+        if hops > 16 then
+          throw "nixos-dnscontrol: CNAME loop behind ${origin}"
+        else if cnames ? ${fqdn} then
+          let
+            t = cnames.${fqdn};
+          in
+          if zoneOf t == null then
+            outside t
+          else
+            go t (hops + 1) (rules ++ [ (rule "name" null fqdn "CNAME on the way") ])
+        else
+          let
+            w = wildcardFor origin fqdn;
+            viaWildcard = rules ++ [
+              (rule "subtree" null w.child
+                "the wildcard ${w.source} answers for ${fqdn} only while nothing exists here"
+              )
+              (rule "name" null w.source "wildcard on the way")
+            ];
+          in
+          if w == null then
+            {
+              node = fqdn;
+              rules = rules ++ atNode fqdn;
+            }
+          else if hops == 0 && c.method == "dns-01" then
+            throw "nixos-dnscontrol: CAA for ${origin} (${by}): the name is answered by the wildcard ${w.source}, but dns-01 puts _acme-challenge.${origin} below it - during validation it is an empty non-terminal and the CA reads CAA further up, not through the wildcard. Use http-01 or tls-alpn-01, or give the name a record of its own"
+          else if cnames ? ${w.source} then
+            let
+              t = cnames.${w.source};
+            in
+            if zoneOf t == null then outside t else go t (hops + 1) viaWildcard
+          else
+            # Other data at the wildcard: the CAA RRset is synthesized
+            # from the wildcard's own.
+            {
+              node = w.source;
+              rules = viaWildcard;
+            };
+    in
+    go origin 0 [ ];
 
   clients = concatMap (
     source:
@@ -252,20 +371,29 @@ let
     c:
     map (
       n:
-      let
-        node = nodeOf n n 0;
-      in
-      builtins.seq (requireZone "CAA name ${n} (${c.source}/${c.client})" n) {
-        inherit node;
-        name = n;
-        entry = {
-          inherit (c) source client;
-          value = "${c.issuer}; accounturi=${c.accountUri}; validationmethods=${c.method}";
-        };
-        inherit (c) ttl;
-      }
+      builtins.seq (requireZone "CAA name ${n} (${c.source}/${c.client})" n) (
+        let
+          res = resolve c n;
+        in
+        {
+          inherit (res) node rules;
+          name = n;
+          entry = {
+            inherit (c) source client;
+            value = "${c.issuer}; accounturi=${c.accountUri}; validationmethods=${c.method}";
+          };
+          inherit (c) ttl;
+        }
+      )
     ) c.names
   ) clients;
+
+  # What lib.render assumed about the records it cannot see, one rule per
+  # name and pinned name: no record written by hand at `name` (scope
+  # "name") or at or below it (scope "subtree"), of any type or of `types`.
+  # mkDnsconfigCheck holds dnsconfig.js against them.
+  ruleKey = r: "${r.name}|${r.scope}|${r.for}";
+  assumptions = sort (a: b: ruleKey a < ruleKey b) (unique (concatMap (p: p.rules) pins));
 
   caa = lib.mapAttrs (_: ps: {
     names = sort builtins.lessThan (unique (map (p: p.name) ps));
@@ -354,5 +482,10 @@ let
   + concatStringsSep "\n" (filter (b: b != "") (map zoneBlock (sort builtins.lessThan zones)));
 in
 {
-  inherit records caa js;
+  inherit
+    records
+    caa
+    assumptions
+    js
+    ;
 }

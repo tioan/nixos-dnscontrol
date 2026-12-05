@@ -153,6 +153,94 @@ let
     ];
   };
 
+  # Wildcards (RFC 4592) on the way to the CAA node:
+  #   *.proxy  CNAME web1      exact.proxy  A    (shadows the wildcard)
+  #   *        A               x.ent.proxy  TXT  (ent.proxy: empty non-terminal)
+  #   chain    CNAME s2.proxy
+  wildRecords = [
+    {
+      zone = "example.org";
+      name = "*.proxy";
+      type = "CNAME";
+      value = "web1";
+    }
+    {
+      zone = "example.org";
+      name = "exact.proxy";
+      type = "A";
+      value = "192.0.2.30";
+    }
+    {
+      zone = "example.org";
+      name = "x.ent.proxy";
+      type = "TXT";
+      value = "x";
+    }
+    {
+      zone = "example.org";
+      name = "*";
+      type = "A";
+      value = "192.0.2.40";
+    }
+    {
+      zone = "example.org";
+      name = "chain";
+      type = "CNAME";
+      value = "s2.proxy";
+    }
+  ];
+  wild = render {
+    inherit lib;
+    zones = [ "example.org" ];
+    configurations.web1 = host [
+      {
+        services.dnscontrol = {
+          address = {
+            zone = "example.org";
+            name = "web1";
+            ipv4 = "192.0.2.10";
+          };
+          records = wildRecords;
+          caa.clients = {
+            proxy = {
+              accountUri = acct "3";
+              method = "tls-alpn-01";
+              names = [
+                "svc.proxy.example.org"
+                "a.b.proxy.example.org"
+                "exact.proxy.example.org"
+                "ent.proxy.example.org"
+                "y.exact.proxy.example.org"
+                "other.example.org"
+              ];
+            };
+            # dns-01 is fine once the wildcard is not at the name itself.
+            lego = {
+              accountUri = acct "4";
+              method = "dns-01";
+              names = [ "chain.example.org" ];
+            };
+          };
+        };
+      }
+    ];
+  };
+  nodeOf = n: lib.head (lib.attrNames (lib.filterAttrs (_: c: lib.elem n c.names) wild.caa));
+  hasRule = name: scope: lib.any (r: r.name == name && r.scope == scope) wild.assumptions;
+  wildFails =
+    records: client:
+    fails {
+      zones = [ "example.org" ];
+      configurations.x = host [
+        {
+          services.dnscontrol = {
+            inherit records;
+            caa.clients.c = client;
+          };
+        }
+      ];
+    };
+
   fails =
     args:
     !(builtins.tryEval (builtins.deepSeq (render ({ inherit lib zones; } // args)).js true)).success;
@@ -391,11 +479,69 @@ let
         };
       }
     ]);
+
+    "wildcard: a name without records ends at the wildcard's target" =
+      nodeOf "svc.proxy.example.org" == "web1.example.org";
+    "wildcard: closest encloser two labels up" = nodeOf "a.b.proxy.example.org" == "web1.example.org";
+    "wildcard: an exact name shadows it" =
+      nodeOf "exact.proxy.example.org" == "exact.proxy.example.org";
+    "wildcard: an empty non-terminal is not matched" =
+      nodeOf "ent.proxy.example.org" == "ent.proxy.example.org";
+    "wildcard: only *.<closest encloser>, none further up" =
+      nodeOf "y.exact.proxy.example.org" == "y.exact.proxy.example.org";
+    "wildcard: other data - the pin goes to the wildcard" =
+      nodeOf "other.example.org" == "*.example.org";
+    "wildcard: a CNAME chain through it" = nodeOf "chain.example.org" == "web1.example.org";
+    "wildcard: no pin at a name it answers for" =
+      !(lib.any (r: r.type == "CAA" && r.fqdn == "svc.proxy.example.org") wild.records);
+    "wildcard: assumptions keep the subtree below the closest encloser free" =
+      hasRule "svc.proxy.example.org" "subtree" && hasRule "b.proxy.example.org" "subtree";
+    "assumptions: no wildcard by hand over a name pinned at itself" =
+      hasRule "*.exact.proxy.example.org" "name" && hasRule "y.exact.proxy.example.org" "name";
+    "wildcard records render unchanged" =
+      lib.hasInfix ''CNAME("*.proxy", "web1.example.org.")'' wild.js
+      && lib.hasInfix ''CAA("*", "issuewild", ";")'' wild.js;
+
+    "error: wildcard CNAME out of the zones" =
+      wildFails
+        [
+          {
+            zone = "example.org";
+            name = "*.ext";
+            type = "CNAME";
+            value = "elsewhere.example.com.";
+          }
+        ]
+        {
+          accountUri = acct "1";
+          method = "http-01";
+          names = [ "s.ext.example.org" ];
+        };
+    "error: dns-01 for a name the wildcard answers" = wildFails wildRecords {
+      accountUri = acct "1";
+      method = "dns-01";
+      names = [ "svc.proxy.example.org" ];
+    };
+    "error: wildcard with names below it but no records" =
+      wildFails
+        [
+          {
+            zone = "example.org";
+            name = "a.*.w";
+            type = "TXT";
+            value = "x";
+          }
+        ]
+        {
+          accountUri = acct "1";
+          method = "http-01";
+          names = [ "s.w.example.org" ];
+        };
   };
 
   failures = lib.attrNames (lib.filterAttrs (_: ok: !ok) cases);
 in
 {
-  inherit failures good;
+  inherit failures good wild;
   count = builtins.length (lib.attrNames cases);
 }
