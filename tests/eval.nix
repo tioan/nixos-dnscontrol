@@ -63,6 +63,24 @@ let
             priority = 10;
             value = "mail.example.net.";
           }
+          {
+            zone = "example.org";
+            name = "_imaps._tcp";
+            type = "SRV";
+            priority = 0;
+            weight = 1;
+            port = 993;
+            value = "web1";
+          }
+          {
+            zone = "example.org";
+            name = "_pop3s._tcp";
+            type = "SRV";
+            priority = 0;
+            weight = 0;
+            port = 0;
+            value = ".";
+          }
         ];
         caa = {
           ttl = 900;
@@ -255,6 +273,12 @@ let
     "same CNAME from two hosts kept once" = builtins.length (find "app.example.org" "CNAME") == 1;
     "CNAME to the apex" = find "www.example.net" "CNAME" == [ "example.net." ];
     "MX target kept absolute" = find "example.org" "MX" == [ "mail.example.net." ];
+    "SRV target made absolute" = find "_imaps._tcp.example.org" "SRV" == [ "web1.example.org." ];
+    "SRV root target kept" = find "_pop3s._tcp.example.org" "SRV" == [ "." ];
+    "SRV fields" = lib.any (
+      r: r.type == "SRV" && r.priority == 0 && r.weight == 1 && r.port == 993
+    ) good.records;
+    "SRV rendered" = lib.hasInfix ''SRV("_imaps._tcp", 0, 1, 993, "web1.example.org.")'' good.js;
     "a configuration without the module is skipped" = !(lib.any (r: r.source == "bare") good.records);
     "CAA moved to the CNAME target, clients merged" =
       find "web1.example.org" "CAA" == [
@@ -401,6 +425,20 @@ let
             zone = "example.org";
             name = "@";
             type = "MX";
+            value = "mx.example.net.";
+          }
+        ];
+      }
+    ]);
+    "error: SRV without a port" = fails (one [
+      {
+        services.dnscontrol.records = [
+          {
+            zone = "example.org";
+            name = "_imaps._tcp";
+            type = "SRV";
+            priority = 0;
+            weight = 1;
             value = "mx.example.net.";
           }
         ];

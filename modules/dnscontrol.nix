@@ -26,6 +26,7 @@ let
     "TXT"
     "MX"
     "NS"
+    "SRV"
     "CAA"
   ];
 
@@ -51,13 +52,24 @@ let
         description = ''
           The record's data: an address, a target name, a text. A target
           name without a trailing dot is relative to the zone (`web1` in
-          `example.org` is `web1.example.org.`), as in DNSControl.
+          `example.org` is `web1.example.org.`), as in DNSControl. For
+          SRV, `.` says the service is not offered at this name (RFC 2782).
         '';
       };
       priority = mkOption {
         type = types.nullOr types.ints.u16;
         default = null;
-        description = "Preference of an MX record; required for MX, ignored otherwise.";
+        description = "Preference of an MX record or priority of an SRV record; required for both, ignored otherwise.";
+      };
+      weight = mkOption {
+        type = types.nullOr types.ints.u16;
+        default = null;
+        description = "Weight of an SRV record; required for SRV, ignored otherwise.";
+      };
+      port = mkOption {
+        type = types.nullOr types.ints.u16;
+        default = null;
+        description = "Port of an SRV record; required for SRV, ignored otherwise.";
       };
       tag = mkOption {
         type = types.nullOr (

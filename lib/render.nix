@@ -96,7 +96,7 @@ let
     else
       "${v}.${zone}.";
 
-  hasTarget = t: t == "CNAME" || t == "MX" || t == "NS";
+  hasTarget = t: t == "CNAME" || t == "MX" || t == "NS" || t == "SRV";
 
   # --- declarations -----------------------------------------------------
 
@@ -128,6 +128,10 @@ let
       r.type != "MX" || (r.priority or null) != null
     ) "nixos-dnscontrol: ${source}: MX ${fqdn} needs a priority";
     assert lib.assertMsg (
+      r.type != "SRV"
+      || ((r.priority or null) != null && (r.weight or null) != null && (r.port or null) != null)
+    ) "nixos-dnscontrol: ${source}: SRV ${fqdn} needs a priority, a weight and a port";
+    assert lib.assertMsg (
       r.type != "CAA" || (r.tag or null) != null
     ) "nixos-dnscontrol: ${source}: CAA ${fqdn} needs a tag";
     {
@@ -135,7 +139,9 @@ let
       inherit (r) type;
       name = labelOf zone fqdn;
       value = if hasTarget r.type then absTarget zone r.value else r.value;
-      priority = if r.type == "MX" then r.priority else null;
+      priority = if r.type == "MX" || r.type == "SRV" then r.priority else null;
+      weight = if r.type == "SRV" then r.weight else null;
+      port = if r.type == "SRV" then r.port else null;
       tag = if r.type == "CAA" then r.tag else null;
       ttl = r.ttl or null;
     };
@@ -181,7 +187,9 @@ let
   ) { } (lib.attrNames sources);
   addressClashes = lib.filterAttrs (_: s: builtins.length s > 1) addressOwners;
 
-  key = r: "${r.zone}|${r.name}|${r.type}|${toString r.priority}|${toString r.tag}|${r.value}";
+  key =
+    r:
+    "${r.zone}|${r.name}|${r.type}|${toString r.priority}|${toString r.weight}|${toString r.port}|${toString r.tag}|${r.value}";
   rrsetKey = r: "${r.fqdn}|${r.type}";
 
   # One record per key; the source of the first one is kept.
@@ -431,6 +439,8 @@ let
             name = labelOf zone node;
             type = "CAA";
             priority = null;
+            weight = null;
+            port = null;
           };
         in
         map (mk "issue") n.values ++ [ (mk "issuewild" ";") ]
@@ -444,8 +454,9 @@ let
     AAAA = "2";
     CNAME = "3";
     MX = "4";
-    TXT = "5";
-    CAA = "6";
+    SRV = "5";
+    TXT = "6";
+    CAA = "7";
   };
   # issue before issuewild, as people write them.
   tagOrder = t: if t == "issuewild" then "1" else "0";
@@ -458,6 +469,8 @@ let
     r:
     if r.type == "MX" then
       "MX(${str r.name}, ${toString r.priority}, ${str r.value}${ttlArg r})"
+    else if r.type == "SRV" then
+      "SRV(${str r.name}, ${toString r.priority}, ${toString r.weight}, ${toString r.port}, ${str r.value}${ttlArg r})"
     else if r.type == "CAA" then
       "CAA(${str r.name}, ${str r.tag}, ${str r.value}${ttlArg r})"
     else

@@ -5,7 +5,7 @@ DNS records declared where they come from – in the NixOS and nix-darwin config
 A host knows its public address, the names its services answer for and the names its ACME client gets certificates for. Written down a second time in a hand-kept `dnsconfig.js`, these drift apart. This flake lets each configuration declare its records next to the services that need them; `lib.render` collects them from all configurations, checks them and writes a file of DNSControl `D_EXTEND` calls. Your `dnsconfig.js` stays the entry point: it declares the zones, providers and everything that belongs to no host (mail, verification records, delegations) and loads the generated file with `require`.
 
 - **Declarations only.** The module adds nothing to a system – no package, no unit, no file – so it can be imported into every configuration, NixOS and nix-darwin alike.
-- **Host addresses** in one line (`address`), any other record in `records` (A, AAAA, CNAME, TXT, MX, NS, CAA).
+- **Host addresses** in one line (`address`), any other record in `records` (A, AAAA, CNAME, TXT, MX, NS, SRV, CAA).
 - **CAA pins that follow CNAMEs and wildcards.** Each ACME client on a host declares its account and validation method (RFC 8657); its names come from a list or straight from `security.acme.certs`. A CA reads CAA at a name and its resolver follows a CNAME, so the RRset that applies to a name behind a CNAME is the one at the CNAME's final target. `lib.render` puts the pin there and merges every client whose names end at that target into one RRset – the case of several services behind one reverse proxy, also when they share a wildcard CNAME (`*.proxy`).
 - **Checked before anything is pushed.** A record outside your zones, two hosts claiming one name, a CNAME next to other data, an RRset with different TTLs, a CAA name whose CNAME leaves your zones, a CNAME loop, a hand-written CAA record where pins are generated, a dns-01 name answered by a wildcard: each is an evaluation error naming the hosts involved. `lib.mkDnsconfigCheck` holds the hand-written part of `dnsconfig.js` against what the placement assumed.
 - **`dnscontrol-sops`**: dnscontrol with its provider credentials kept sops-encrypted; they are decrypted into dnscontrol's pipe and never written to disk.
@@ -16,7 +16,7 @@ A host knows its public address, the names its services answer for and the names
 {
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
-    dnscontrol.url = "github:tioan/nixos-dnscontrol/v0.2.0";
+    dnscontrol.url = "github:tioan/nixos-dnscontrol/v0.3.0";
     dnscontrol.inputs.nixpkgs.follows = "nixpkgs";
   };
 

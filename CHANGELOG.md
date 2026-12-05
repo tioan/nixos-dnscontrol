@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.3.0 (2026-12-05)
+
+- `records` takes SRV records: `priority`, `weight` and `port` (all required), the target in `value`, relative to the zone like other targets; `.` for a service not offered (RFC 2782). Rendered as DNSControl `SRV()`. Output for declarations without SRV is unchanged.
+
 ## v0.2.0 (2026-12-05)
 
 - `lib.render` resolves wildcards (RFC 4592) when placing CAA pins: a name without records of its own is answered from `*.<closest encloser>` among the generated records, and its pin goes to the wildcard CNAME's target (following the chain) or to the wildcard itself. Exact names and empty non-terminals shadow it; no wildcard further up applies. Output for declarations without wildcards is unchanged.

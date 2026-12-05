@@ -35,5 +35,6 @@ pkgs.runCommand "dnscontrol-check"
     # The records really arrived (D_EXTEND into the declared zones).
     grep -q '"type": "CAA"' ir.json
     grep -q '"type": "CNAME"' ir.json
+    grep -q '"type": "SRV"' ir.json
     touch $out
   ''
